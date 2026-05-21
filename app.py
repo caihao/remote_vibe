@@ -4256,7 +4256,7 @@ def validate_model_profile_input(data: dict) -> tuple:
 def migrate_api_keys_to_profiles() -> None:
     """One-time migration: seed a default profile for users with encrypted_api_key
     but no model_profiles. Called once at startup after CONFIG/AUTH are loaded.
-    Mutates AUTH['users'] in-place and calls save_config() only if changes were made.
+    Mutates AUTH['users'] in-place and calls save_auth() only if changes were made.
     """
     changed = False
     for user in AUTH.get('users', []):
@@ -4287,7 +4287,7 @@ def migrate_api_keys_to_profiles() -> None:
         changed = True
         logger.info("Migrated API key to model profile for user %s", username)
     if changed:
-        save_config(AUTH)
+        save_auth(AUTH)
 
 
 def user_has_claude_credentials(username: str) -> bool:
