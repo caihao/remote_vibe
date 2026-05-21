@@ -4185,7 +4185,6 @@ def validate_model_profile_input(data: dict) -> tuple:
     Never logs auth_token contents.
     """
     import ipaddress
-    import urllib.parse
 
     cleaned = {}
 
