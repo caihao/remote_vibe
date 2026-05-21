@@ -25,6 +25,10 @@ class ClaudeCodeWeb {
         this.config = {};
         this._currentUser = null;
 
+        // Model profile state
+        this.profiles = [];
+        this.activeProfileId = '';
+
         // Terminal tabs: {id: {terminal, fitAddon, container, project, remoteHostId, closed}}
         this.terminals = {};
         this.activeTerminalId = null;
@@ -172,6 +176,7 @@ class ClaudeCodeWeb {
             this.applyTheme(this.config.theme || 'dark');
             this.loadAgentLibrary();
             this.checkOnboarding();
+            this._initProfiles();
         });
         this.initTerminalWelcome();
         this.restorePersistentSession();
@@ -858,6 +863,15 @@ class ClaudeCodeWeb {
                 this.elements.chatStatus.textContent = 'Error: ' + data.error;
                 document.getElementById('btn-send-chat').disabled = false;
                 if (document.hidden) this._playNotificationSound('error');
+            }
+        });
+
+        // Profile switch notification
+        this.socket.on('chat:profile_switched', (data) => {
+            this.showToast('Model profile switched — terminal will reconnect', 'info');
+            if (this.activeTerminalId) {
+                const term = this.terminals[this.activeTerminalId];
+                if (term) term.terminal.clear();
             }
         });
 
@@ -1899,7 +1913,8 @@ class ClaudeCodeWeb {
 
         this.socket.emit('chat_message', {
             session_id: this.currentSession.id,
-            message: message
+            message: message,
+            profile_id: this.activeProfileId
         });
     }
 
@@ -4708,6 +4723,411 @@ class ClaudeCodeWeb {
         if (this._obSelectedProject) {
             this.selectProject(this._obSelectedProject.path);
             this.openNewTerminal();
+        }
+    }
+
+    // ============== Model Profiles ==============
+
+    async _fetchProfiles() {
+        try {
+            const resp = await fetch('/api/v1/model-profiles');
+            if (!resp.ok) return;
+            const data = await resp.json();
+            this.profiles = data.profiles || [];
+            if (!this.activeProfileId) {
+                const def = this.profiles.find(p => p.is_default);
+                if (def) this.activeProfileId = def.id;
+            }
+        } catch (e) {
+            console.error('Failed to fetch profiles', e);
+        }
+    }
+
+    _renderProfileDropdown() {
+        const list = document.getElementById('profile-dropdown-list');
+        const label = document.getElementById('profile-btn-label');
+        const dot = document.getElementById('profile-dot');
+        if (!list) return;
+
+        const active = this.profiles.find(p => p.id === this.activeProfileId)
+                       || this.profiles.find(p => p.is_default)
+                       || this.profiles[0];
+        if (label) {
+            label.textContent = active ? active.name : '未配置';
+        }
+        if (dot && active) {
+            dot.classList.toggle('proxy', !!active.base_url);
+            dot.title = active.base_url ? '第三方代理' : 'Anthropic 官方';
+        }
+
+        list.innerHTML = '';
+        this.profiles.forEach(p => {
+            const li = document.createElement('li');
+            li.className = p.id === this.activeProfileId ? 'active-profile' : '';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.dataset.profileId = p.id;
+            const dotSpan = document.createElement('span');
+            dotSpan.className = 'profile-dot' + (p.base_url ? ' proxy' : '');
+            btn.appendChild(dotSpan);
+            btn.appendChild(document.createTextNode(' ' + p.name));
+            if (p.disabled) {
+                const warn = document.createElement('span');
+                warn.className = 'profile-disabled-label';
+                warn.textContent = '⚠';
+                warn.title = '密钥损坏，请重输 token';
+                btn.appendChild(warn);
+            }
+            li.appendChild(btn);
+            list.appendChild(li);
+        });
+
+        const div = document.createElement('li');
+        div.className = 'profile-dropdown-divider';
+        list.appendChild(div);
+        const manageLi = document.createElement('li');
+        const manageBtn = document.createElement('button');
+        manageBtn.type = 'button';
+        manageBtn.dataset.action = 'manage';
+        manageBtn.textContent = '管理...';
+        manageLi.appendChild(manageBtn);
+        list.appendChild(manageLi);
+    }
+
+    async _selectProfile(pid) {
+        const prev = this.activeProfileId;
+        this.activeProfileId = pid;
+        this._renderProfileDropdown();
+
+        if (this.currentSession?.id) {
+            this.showToast('Switching profile...', 'info');
+            try {
+                const resp = await fetch(`/api/v1/chat/${this.currentSession.id}/switch-profile`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': this.csrfToken
+                    },
+                    body: JSON.stringify({ profile_id: pid }),
+                });
+                if (!resp.ok) {
+                    this.activeProfileId = prev;
+                    this._renderProfileDropdown();
+                    const data = await resp.json().catch(() => ({}));
+                    this.showToast(data.error || 'Switch failed', 'error');
+                }
+            } catch (e) {
+                this.activeProfileId = prev;
+                this._renderProfileDropdown();
+                this.showToast('Switch failed: network error', 'error');
+            }
+        }
+    }
+
+    async _initProfiles() {
+        await this._fetchProfiles();
+        this._renderProfileDropdown();
+
+        // Toolbar dropdown toggle (delegated on document)
+        document.addEventListener('click', (e) => {
+            const btn = e.target.closest('#profile-dropdown-btn');
+            const list = document.getElementById('profile-dropdown-list');
+            if (btn) {
+                const expanded = btn.getAttribute('aria-expanded') === 'true';
+                btn.setAttribute('aria-expanded', String(!expanded));
+                list.classList.toggle('hidden', expanded);
+                return;
+            }
+            if (!e.target.closest('#profile-dropdown-wrapper')) {
+                if (list) list.classList.add('hidden');
+                const dropBtn = document.getElementById('profile-dropdown-btn');
+                if (dropBtn) dropBtn.setAttribute('aria-expanded', 'false');
+            }
+        });
+
+        // Delegated: profile item selected from dropdown
+        const dropList = document.getElementById('profile-dropdown-list');
+        if (dropList) {
+            dropList.addEventListener('click', (e) => {
+                const item = e.target.closest('[data-profile-id]');
+                if (!item) {
+                    if (e.target.closest('[data-action="manage"]')) this._openProfileModal();
+                    return;
+                }
+                const pid = item.dataset.profileId;
+                this._selectProfile(pid);
+                dropList.classList.add('hidden');
+                const dropBtn = document.getElementById('profile-dropdown-btn');
+                if (dropBtn) dropBtn.setAttribute('aria-expanded', 'false');
+            });
+        }
+
+        // Modal open
+        const newBtn = document.getElementById('profile-new-btn');
+        if (newBtn) newBtn.addEventListener('click', () => this._openProfileForm(null));
+
+        // Modal close buttons
+        const modalClose = document.getElementById('profile-modal-close');
+        if (modalClose) modalClose.addEventListener('click', () => this._closeProfileModal());
+        const formClose = document.getElementById('profile-form-close');
+        if (formClose) formClose.addEventListener('click', () => this._closeProfileForm());
+        const formCancel = document.getElementById('profile-form-cancel');
+        if (formCancel) formCancel.addEventListener('click', () => this._closeProfileForm());
+
+        // Token eye toggle
+        const tokenEye = document.getElementById('profile-form-token-eye');
+        if (tokenEye) {
+            tokenEye.addEventListener('click', () => {
+                const inp = document.getElementById('profile-form-token');
+                inp.type = inp.type === 'password' ? 'text' : 'password';
+            });
+        }
+
+        // Profile table actions (delegated on tbody)
+        const tbody = document.getElementById('profile-table-body');
+        if (tbody) {
+            tbody.addEventListener('click', async (e) => {
+                const btn = e.target.closest('[data-action]');
+                if (!btn) return;
+                const pid = btn.dataset.profileId;
+                const action = btn.dataset.action;
+                if (action === 'edit') this._openProfileForm(pid);
+                if (action === 'delete') await this._deleteProfile(pid);
+                if (action === 'set-default') await this._setDefaultProfile(pid);
+                if (action === 'test') await this._testProfile(pid);
+            });
+        }
+
+        // Form submit
+        const form = document.getElementById('profile-form');
+        if (form) {
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                await this._saveProfileForm();
+            });
+        }
+
+        // Form test button
+        const testBtn = document.getElementById('profile-form-test-btn');
+        if (testBtn) {
+            testBtn.addEventListener('click', async () => {
+                await this._testProfileFromForm();
+            });
+        }
+
+        // ESC closes modals
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this._closeProfileModal();
+                this._closeProfileForm();
+            }
+        });
+    }
+
+    _openProfileModal() {
+        this._fetchProfiles().then(() => {
+            this._renderProfileTable();
+            document.getElementById('profile-modal-overlay').classList.remove('hidden');
+            const closeBtn = document.getElementById('profile-modal-close');
+            if (closeBtn) closeBtn.focus();
+        });
+    }
+
+    _closeProfileModal() {
+        const overlay = document.getElementById('profile-modal-overlay');
+        if (overlay) overlay.classList.add('hidden');
+    }
+
+    _renderProfileTable() {
+        const tbody = document.getElementById('profile-table-body');
+        if (!tbody) return;
+        tbody.innerHTML = '';
+        this.profiles.forEach(p => {
+            const tr = document.createElement('tr');
+            let hostname = '<em>官方</em>';
+            if (p.base_url) {
+                try { hostname = this._escapeHtml(new URL(p.base_url).hostname); } catch (e) {}
+            }
+            tr.innerHTML = `<td>${p.is_default ? '<span class="profile-default-dot" title="默认">●</span> ' : ''}${this._escapeHtml(p.name)}${p.disabled ? '<span class="profile-disabled-label">⚠</span>' : ''}</td>
+                <td>${this._escapeHtml(p.model)}</td>
+                <td>${hostname}</td>
+                <td>
+                    <button data-action="edit" data-profile-id="${p.id}">编辑</button>
+                    <button data-action="test" data-profile-id="${p.id}">测试</button>
+                    ${!p.is_default ? `<button data-action="set-default" data-profile-id="${p.id}">设为默认</button>` : ''}
+                    <button data-action="delete" data-profile-id="${p.id}">删除</button>
+                </td>`;
+            tbody.appendChild(tr);
+        });
+    }
+
+    _openProfileForm(pid) {
+        const form = document.getElementById('profile-form');
+        if (form) form.reset();
+        const idField = document.getElementById('profile-form-id');
+        if (idField) idField.value = pid || '';
+        const title = document.getElementById('profile-form-title');
+        if (title) title.textContent = pid ? '编辑模型档' : '新建模型档';
+        const tokenField = document.getElementById('profile-form-token');
+        if (tokenField) tokenField.placeholder = pid ? '●●●●●●●● （留空保留原值）' : '';
+        if (pid) {
+            const p = this.profiles.find(x => x.id === pid);
+            if (p) {
+                const nameField = document.getElementById('profile-form-name');
+                if (nameField) nameField.value = p.name;
+                const urlField = document.getElementById('profile-form-base-url');
+                if (urlField) urlField.value = p.base_url || '';
+                const modelField = document.getElementById('profile-form-model');
+                if (modelField) modelField.value = p.model;
+                const sfmField = document.getElementById('profile-form-sfm');
+                if (sfmField) sfmField.value = p.small_fast_model || '';
+                const defCheck = document.getElementById('profile-form-default');
+                if (defCheck) defCheck.checked = p.is_default;
+            }
+        }
+        const result = document.getElementById('profile-form-test-result');
+        if (result) result.textContent = '';
+        const overlay = document.getElementById('profile-form-overlay');
+        if (overlay) overlay.classList.remove('hidden');
+        const nameField = document.getElementById('profile-form-name');
+        if (nameField) nameField.focus();
+    }
+
+    _closeProfileForm() {
+        const overlay = document.getElementById('profile-form-overlay');
+        if (overlay) overlay.classList.add('hidden');
+    }
+
+    async _saveProfileForm() {
+        const pid = document.getElementById('profile-form-id').value;
+        const payload = {
+            name: document.getElementById('profile-form-name').value.trim(),
+            base_url: document.getElementById('profile-form-base-url').value.trim(),
+            auth_token: document.getElementById('profile-form-token').value,
+            model: document.getElementById('profile-form-model').value.trim(),
+            small_fast_model: document.getElementById('profile-form-sfm').value.trim(),
+            is_default: document.getElementById('profile-form-default').checked,
+        };
+        const url = pid ? `/api/v1/model-profiles/${pid}` : '/api/v1/model-profiles';
+        const method = pid ? 'PUT' : 'POST';
+        try {
+            const resp = await fetch(url, {
+                method,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': this.csrfToken
+                },
+                body: JSON.stringify(payload),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                this.showToast(data.error || 'Save failed', 'error');
+                return;
+            }
+            this._closeProfileForm();
+            await this._fetchProfiles();
+            this._renderProfileDropdown();
+            this._renderProfileTable();
+        } catch (e) {
+            this.showToast('Network error: ' + e.message, 'error');
+        }
+    }
+
+    async _deleteProfile(pid) {
+        if (!confirm('确认删除该模型档？')) return;
+        try {
+            const resp = await fetch(`/api/v1/model-profiles/${pid}`, {
+                method: 'DELETE',
+                headers: { 'X-CSRF-Token': this.csrfToken },
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                this.showToast(data.error || 'Delete failed', 'error');
+                return;
+            }
+            if (this.activeProfileId === pid) this.activeProfileId = '';
+            await this._fetchProfiles();
+            this._renderProfileDropdown();
+            this._renderProfileTable();
+        } catch (e) {
+            this.showToast('Delete failed: network error', 'error');
+        }
+    }
+
+    async _setDefaultProfile(pid) {
+        try {
+            await fetch(`/api/v1/model-profiles/${pid}/default`, {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': this.csrfToken },
+            });
+            await this._fetchProfiles();
+            this._renderProfileDropdown();
+            this._renderProfileTable();
+        } catch (e) {
+            this.showToast('Set default failed', 'error');
+        }
+    }
+
+    async _testProfile(pid) {
+        const btn = document.querySelector(`[data-action="test"][data-profile-id="${pid}"]`);
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch(`/api/v1/model-profiles/${pid}/test`, {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': this.csrfToken },
+            });
+            const data = await resp.json();
+            this.showToast(
+                data.ok ? `Connected: ${data.version || 'ok'}` : `Failed: ${data.error}`,
+                data.ok ? 'success' : 'error'
+            );
+        } catch (e) {
+            this.showToast('Test failed: network error', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async _testProfileFromForm() {
+        const result = document.getElementById('profile-form-test-result');
+        if (result) {
+            result.textContent = 'Testing...';
+            result.className = 'form-test-result';
+        }
+        const pid = document.getElementById('profile-form-id').value;
+        try {
+            let resp;
+            if (pid) {
+                resp = await fetch(`/api/v1/model-profiles/${pid}/test`, {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': this.csrfToken },
+                });
+            } else {
+                const payload = {
+                    name: document.getElementById('profile-form-name').value.trim() || 'probe',
+                    base_url: document.getElementById('profile-form-base-url').value.trim(),
+                    auth_token: document.getElementById('profile-form-token').value,
+                    model: document.getElementById('profile-form-model').value.trim() || 'claude-opus-4-7',
+                };
+                resp = await fetch('/api/v1/model-profiles/test', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': this.csrfToken
+                    },
+                    body: JSON.stringify(payload),
+                });
+            }
+            const data = await resp.json();
+            if (result) {
+                result.textContent = data.ok ? `✓ ${data.version || 'ok'}` : `✗ ${data.error}`;
+                result.className = 'form-test-result ' + (data.ok ? 'ok' : 'fail');
+            }
+        } catch (e) {
+            if (result) {
+                result.textContent = '✗ Network error';
+                result.className = 'form-test-result fail';
+            }
         }
     }
 

@@ -118,6 +118,17 @@
                     <div class="terminal-toolbar-left">
                         <span id="terminal-project">No project selected</span>
                         <span id="git-status-badge" class="hidden"></span>
+                        <!-- Model Profile Dropdown -->
+                        <div class="profile-dropdown-wrapper" id="profile-dropdown-wrapper">
+                          <button class="profile-dropdown-btn" id="profile-dropdown-btn" type="button"
+                                  aria-haspopup="listbox" aria-expanded="false" aria-label="Model profile">
+                            <span class="profile-dot" id="profile-dot"></span>
+                            <span id="profile-btn-label">Loading...</span>
+                            <span class="dropdown-chevron">&#9660;</span>
+                          </button>
+                          <ul class="profile-dropdown-list hidden" id="profile-dropdown-list" role="listbox">
+                          </ul>
+                        </div>
                     </div>
                     <div class="terminal-actions">
                         <button id="btn-init-wizard" class="btn-action hidden" title="Deploy CLAUDE.md to this project">Deploy CLAUDE.md</button>
@@ -978,5 +989,87 @@
             projectName: "QN Code Assistant"
         });
     </script>
+<!-- Model Profile Management Modal -->
+<div class="modal-overlay hidden" id="profile-modal-overlay" role="dialog"
+     aria-modal="true" aria-labelledby="profile-modal-title">
+  <div class="modal-panel" id="profile-modal-panel">
+    <div class="modal-header">
+      <h2 id="profile-modal-title">Manage Model Profiles</h2>
+      <button class="modal-close-btn" id="profile-modal-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <table class="profile-table" id="profile-table">
+        <thead>
+          <tr>
+            <th>Name</th><th>Model</th><th>Base URL</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="profile-table-body">
+        </tbody>
+      </table>
+      <button class="btn-primary" id="profile-new-btn" type="button">+ New Profile</button>
+    </div>
+  </div>
+</div>
+
+<!-- Model Profile Edit Form Modal -->
+<div class="modal-overlay hidden" id="profile-form-overlay" role="dialog"
+     aria-modal="true" aria-labelledby="profile-form-title">
+  <div class="modal-panel modal-panel-sm" id="profile-form-panel">
+    <div class="modal-header">
+      <h2 id="profile-form-title">New Profile</h2>
+      <button class="modal-close-btn" id="profile-form-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <form id="profile-form" novalidate>
+        <input type="hidden" id="profile-form-id" value="">
+        <div class="form-group">
+          <label for="profile-form-name">Name *</label>
+          <input type="text" id="profile-form-name" maxlength="60" required>
+          <span class="form-error hidden" id="profile-form-name-err"></span>
+        </div>
+        <div class="form-group">
+          <label for="profile-form-base-url">Base URL <small>(empty = Anthropic Official)</small></label>
+          <input type="url" id="profile-form-base-url" maxlength="256"
+                 placeholder="https://api.example.com/anthropic">
+          <span class="form-error hidden" id="profile-form-base-url-err"></span>
+        </div>
+        <div class="form-group">
+          <label for="profile-form-token">Auth Token</label>
+          <div class="token-input-wrapper">
+            <input type="password" id="profile-form-token" maxlength="512"
+                   placeholder="Leave blank to keep existing" autocomplete="new-password">
+            <button type="button" class="token-eye-btn" id="profile-form-token-eye"
+                    aria-label="Show/hide token">&#128065;</button>
+          </div>
+          <span class="form-error hidden" id="profile-form-token-err"></span>
+        </div>
+        <div class="form-group">
+          <label for="profile-form-model">Model *</label>
+          <input type="text" id="profile-form-model" maxlength="100"
+                 placeholder="claude-opus-4-7" required>
+          <span class="form-error hidden" id="profile-form-model-err"></span>
+        </div>
+        <div class="form-group">
+          <label for="profile-form-sfm">Small Fast Model <small>(empty = not set)</small></label>
+          <input type="text" id="profile-form-sfm" maxlength="100"
+                 placeholder="claude-haiku-4-5">
+        </div>
+        <div class="form-group form-check">
+          <label>
+            <input type="checkbox" id="profile-form-default"> Set as default
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="profile-form-test-btn">Test Connection</button>
+          <span id="profile-form-test-result" class="form-test-result"></span>
+          <button type="button" class="btn-secondary" id="profile-form-cancel">Cancel</button>
+          <button type="submit" class="btn-primary" id="profile-form-save">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>

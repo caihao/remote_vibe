@@ -134,10 +134,10 @@ VERSION="2.0.0"
 
 # SHA-256 hashes baked at build time
 declare -A FILE_HASHES=(
-    ["app.py"]="ee257f08e42c8d21ed1289e43cd76227737826222f2aab5040e0cedb2e96a1cf"
-    ["static/js/app.js"]="343f919edaab0a6306f4d70e724f0b5d2d1e64a687231c6ab23f940bf8aabb03"
-    ["static/css/style.css"]="eaa4a345e73a72286e82967a51a33fe674df813ad964c5b0b534b6b73d3f1c44"
-    ["templates/index.html"]="b606ee365cdc2619c9e8632023955c84a63ee8b8ba666f742fb07927f86aa180"
+    ["app.py"]="7957a5a8a64804053c4d713a54ff1253f03da507daa9abb5b427ccebbfd97ccd"
+    ["static/js/app.js"]="48ec221e4a78cba69b09abe4422c06ff59ecb54983d8bf58b402f5f1f79f393c"
+    ["static/css/style.css"]="a3d80923fcd817d34b65f9ad4cc6586733a05d8931c8af9ef2964726478422dd"
+    ["templates/index.html"]="a77c1d75ae9c9d6facffb8cc6fdbf748db385111b90851bca7f109cffd9a16d1"
     ["templates/login.html"]="d382dc550d57798de777d0ad43a1496593985d85fc74f7b378ee24518d2083f2"
     ["requirements.txt"]="4122e97cfa01caa3042e3d3b3e35a778a9e658c84a62a31177f19c041785c8d5"
     ["static/manifest.json"]="c2872d517d42875cd02f0dfdb5e9a8d79522097dd1b016450fc3afe59cace431"
@@ -148,12 +148,12 @@ declare -A FILE_HASHES=(
     ["start.sh"]="d2678221aebf63c1c41e8f07ec0d079fd85604dcdc27e16092f10a3c78c4f165"
     ["qn-code-assistant.service"]="3da688ef8fa641c724e401f1c685c85364aeb1d2c9fde774622a706d306bf9a1"
     ["build-installer.sh"]="474708fbc929a7401cc8236fb4e199650cbd0d19ba19ed9aea1a6ba446050e59"
-    ["build-release.sh"]="e24630b8843679a5ce0e57dd5b4c7426cc47b466ee98a4db9d32ccc290207dcf"
+    ["build-release.sh"]="62d420fb20e78d4d53039440ef4418abbbb4889e737a24bd742664622ec38e81"
 )
 
-VENDOR_HASH="1ddb9ad9384df343937a83d208f5f3d7ff743170118973b0f6fcde65e20f3765"
+VENDOR_HASH="96b601d0be868c97c1b3e0752c200f21975a29f191f1db59a288a26bc344052b"
 VENDOR_FILE_COUNT="329"
-ACE_HASH="13b2cedadef1e3fdadc06bdfdb2be31f26cc89f61a9017ab7c967ca17f54ec73"
+ACE_HASH="0e5e5816816851f298d7bbebe09a6e567d88f4ac81d38bedb7a6169f35793853"
 ACE_FILE_COUNT="30"
 
 NONINTERACTIVE=0
