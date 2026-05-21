@@ -198,5 +198,53 @@ class TestValidateModelProfileInput(unittest.TestCase):
         self.assertIsNotNone(err)
 
 
+# ---------------------------------------------------------------------------
+# Task 3 tests: startup migration
+# ---------------------------------------------------------------------------
+
+class TestStartupMigration(unittest.TestCase):
+    def test_migrates_existing_api_key_to_profile(self):
+        """User with encrypted_api_key but no model_profiles gets a profile seeded."""
+        snap = _snapshot()
+        try:
+            from werkzeug.security import generate_password_hash
+            # Inject a user with encrypted_api_key but no profiles
+            encrypted = app_module.encrypt_api_key('sk-mykey', 'migrationuser')
+            app_module.AUTH['users'] = [{
+                'username': 'migrationuser',
+                'password_hash': generate_password_hash('pass'),
+                'role': 'user',
+                'encrypted_api_key': encrypted,
+                'model_profiles': [],
+            }]
+            app_module.migrate_api_keys_to_profiles()
+            profiles = app_module.get_user_profiles('migrationuser')
+            self.assertEqual(len(profiles), 1)
+            self.assertEqual(profiles[0]['name'], 'Anthropic 官方')
+            self.assertTrue(profiles[0]['is_default'])
+            self.assertEqual(profiles[0]['base_url'], '')
+        finally:
+            _restore(snap)
+
+    def test_skips_user_already_having_profiles(self):
+        """User who already has profiles is untouched by migration."""
+        snap = _snapshot()
+        try:
+            existing_profile = {'id': 'prof_kept', 'name': 'Existing',
+                                 'base_url': '', 'encrypted_auth_token': '',
+                                 'model': 'claude-opus-4-7', 'small_fast_model': '',
+                                 'is_default': True, 'created_at': '2026-01-01T00:00:00Z'}
+            app_module.AUTH['users'] = [{
+                'username': 'alice', 'password_hash': 'x',
+                'model_profiles': [existing_profile],
+            }]
+            app_module.migrate_api_keys_to_profiles()
+            profiles = app_module.get_user_profiles('alice')
+            self.assertEqual(len(profiles), 1)
+            self.assertEqual(profiles[0]['id'], 'prof_kept')
+        finally:
+            _restore(snap)
+
+
 if __name__ == '__main__':
     unittest.main()

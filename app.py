@@ -4253,6 +4253,43 @@ def validate_model_profile_input(data: dict) -> tuple:
     return cleaned, None
 
 
+def migrate_api_keys_to_profiles() -> None:
+    """One-time migration: seed a default profile for users with encrypted_api_key
+    but no model_profiles. Called once at startup after CONFIG/AUTH are loaded.
+    Mutates AUTH['users'] in-place and calls save_config() only if changes were made.
+    """
+    changed = False
+    for user in AUTH.get('users', []):
+        if user.get('model_profiles'):
+            continue  # already has profiles — skip
+        encrypted_key = user.get('encrypted_api_key', '')
+        if not encrypted_key:
+            continue  # no key to migrate
+        username = user['username']
+        profile_id = 'prof_' + secrets.token_hex(4)
+        # Re-encrypt the existing key under the new compound salt
+        try:
+            plaintext = decrypt_api_key(encrypted_key, username)
+            new_token = encrypt_profile_token(plaintext, username, profile_id)
+        except Exception:
+            new_token = ''
+        profile = {
+            'id': profile_id,
+            'name': 'Anthropic 官方',
+            'base_url': '',
+            'encrypted_auth_token': new_token,
+            'model': 'claude-opus-4-7',
+            'small_fast_model': 'claude-haiku-4-5',
+            'is_default': True,
+            'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        }
+        user.setdefault('model_profiles', []).append(profile)
+        changed = True
+        logger.info("Migrated API key to model profile for user %s", username)
+    if changed:
+        save_config(AUTH)
+
+
 def user_has_claude_credentials(username: str) -> bool:
     """Return True if *username* has any Claude credentials available.
 
@@ -5773,6 +5810,9 @@ def api_legacy_redirect(path):
 
 
 # ============== Main ==============
+
+# Run one-time migration for API keys to model profiles
+migrate_api_keys_to_profiles()
 
 if __name__ == '__main__':
     # Start watchdog thread
