@@ -4140,6 +4140,43 @@ def get_user_claude_dir(username: str) -> Path:
     return user_claude_dir
 
 
+# ============== Model Profile Helpers ==============
+
+def encrypt_profile_token(token: str, username: str, profile_id: str) -> str:
+    """Encrypt an auth token with a compound salt scoped to (username, profile_id)."""
+    return _api_key_serializer(f"{username}:{profile_id}").dumps(token)
+
+
+def decrypt_profile_token(blob: str, username: str, profile_id: str) -> str:
+    """Decrypt a profile auth token. Raises itsdangerous exceptions on tamper."""
+    return _api_key_serializer(f"{username}:{profile_id}").loads(blob, max_age=None)
+
+
+def get_user_profiles(username: str) -> list:
+    """Return the model_profiles list for *username*, or []."""
+    users = AUTH.get('users', [])
+    user = next((u for u in users if u['username'] == username), None)
+    if not user:
+        return []
+    return user.get('model_profiles', [])
+
+
+def load_profile(username: str, profile_id: str) -> dict | None:
+    """Return the profile dict matching *profile_id* for *username*, or None."""
+    for prof in get_user_profiles(username):
+        if prof.get('id') == profile_id:
+            return prof
+    return None
+
+
+def get_default_profile_id(username: str) -> str:
+    """Return the id of the is_default profile, or '' if none exists."""
+    for prof in get_user_profiles(username):
+        if prof.get('is_default'):
+            return prof['id']
+    return ''
+
+
 def user_has_claude_credentials(username: str) -> bool:
     """Return True if *username* has any Claude credentials available.
 
