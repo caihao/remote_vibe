@@ -105,5 +105,98 @@ class TestProfileCrypto(unittest.TestCase):
             _restore(snap)
 
 
+# ---------------------------------------------------------------------------
+# Task 2 tests: validate_model_profile_input
+# ---------------------------------------------------------------------------
+
+class TestValidateModelProfileInput(unittest.TestCase):
+    def _call(self, data):
+        return app_module.validate_model_profile_input(data)
+
+    def test_valid_minimal(self):
+        """name + model is sufficient when base_url is empty."""
+        cleaned, err = self._call({'name': 'MyProfile', 'model': 'claude-opus-4-7'})
+        self.assertIsNone(err)
+        self.assertEqual(cleaned['name'], 'MyProfile')
+
+    def test_valid_with_proxy(self):
+        """base_url https + auth_token accepted."""
+        cleaned, err = self._call({
+            'name': 'DeepSeek', 'model': 'deepseek-chat',
+            'base_url': 'https://api.deepseek.com/anthropic',
+            'auth_token': 'sk-testtoken123',
+        })
+        self.assertIsNone(err)
+        self.assertEqual(cleaned['base_url'], 'https://api.deepseek.com/anthropic')
+
+    def test_name_too_short(self):
+        """Empty name is rejected."""
+        _, err = self._call({'name': '', 'model': 'claude-opus-4-7'})
+        self.assertIsNotNone(err)
+
+    def test_name_too_long(self):
+        """Name > 60 chars is rejected."""
+        _, err = self._call({'name': 'x' * 61, 'model': 'claude-opus-4-7'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_http_rejected(self):
+        """http:// base_url is rejected (must be https)."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'http://api.example.com'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_private_ip_rejected(self):
+        """192.168.x.x base_url is rejected (SSRF)."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://192.168.1.1/anthropic'})
+        self.assertIsNotNone(err)
+        self.assertIn('ssrf', err.lower())
+
+    def test_base_url_loopback_rejected(self):
+        """127.0.0.1 base_url is rejected."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://127.0.0.1/anthropic'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_10_network_rejected(self):
+        """10.0.0.x base_url is rejected."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://10.0.0.1/api'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_169_254_rejected(self):
+        """169.254.x.x (link-local) is rejected."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://169.254.169.254/latest'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_172_16_rejected(self):
+        """172.16.x.x is rejected."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://172.16.0.1/api'})
+        self.assertIsNotNone(err)
+
+    def test_base_url_fc00_ipv6_rejected(self):
+        """IPv6 ULA fc00::/7 is rejected."""
+        _, err = self._call({'name': 'Bad', 'model': 'x',
+                              'base_url': 'https://[fc00::1]/api'})
+        self.assertIsNotNone(err)
+
+    def test_auth_token_too_short(self):
+        """auth_token < 8 chars is rejected."""
+        _, err = self._call({'name': 'P', 'model': 'x', 'auth_token': 'short'})
+        self.assertIsNotNone(err)
+
+    def test_invalid_model_name(self):
+        """model name with shell metacharacters is rejected."""
+        _, err = self._call({'name': 'P', 'model': 'claude;rm -rf /'})
+        self.assertIsNotNone(err)
+
+    def test_missing_model(self):
+        """model is required."""
+        _, err = self._call({'name': 'P'})
+        self.assertIsNotNone(err)
+
+
 if __name__ == '__main__':
     unittest.main()

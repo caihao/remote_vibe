@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -4175,6 +4176,82 @@ def get_default_profile_id(username: str) -> str:
         if prof.get('is_default'):
             return prof['id']
     return ''
+
+
+def validate_model_profile_input(data: dict) -> tuple:
+    """Validate and clean model profile input.
+
+    Returns (cleaned_dict, error_string) where error_string is None on success.
+    Never logs auth_token contents.
+    """
+    import ipaddress
+    import urllib.parse
+
+    cleaned = {}
+
+    # name: 1-60 chars, unicode word chars + spaces/dash/dot
+    name = str(data.get('name', '')).strip()
+    if not name or len(name) > 60:
+        return {}, 'name must be 1-60 characters'
+    if not re.match(r'^[\w\s\-.]+$', name, re.UNICODE):
+        return {}, 'name contains invalid characters'
+    cleaned['name'] = name
+
+    # model: required, sanitised
+    model = str(data.get('model', '')).strip()
+    if not model:
+        return {}, 'model is required'
+    sanitized = _sanitize_model_name(model)
+    if not sanitized:
+        return {}, 'model name contains invalid characters'
+    cleaned['model'] = sanitized
+
+    # small_fast_model: optional
+    sfm = str(data.get('small_fast_model', '')).strip()
+    if sfm:
+        sfm_sanitized = _sanitize_model_name(sfm)
+        if not sfm_sanitized:
+            return {}, 'small_fast_model name contains invalid characters'
+        cleaned['small_fast_model'] = sfm_sanitized
+    else:
+        cleaned['small_fast_model'] = ''
+
+    # base_url: optional, but if set must be https and not private
+    base_url = str(data.get('base_url', '')).strip()
+    if base_url:
+        if len(base_url) > 256:
+            return {}, 'base_url too long (max 256)'
+        if not base_url.startswith('https://'):
+            return {}, 'base_url must start with https://'
+        try:
+            parsed = urllib.parse.urlparse(base_url)
+            host = parsed.hostname or ''
+            # Strip brackets from IPv6 literals
+            host_clean = host.strip('[]')
+            try:
+                addr = ipaddress.ip_address(host_clean)
+                if (addr.is_private or addr.is_loopback or addr.is_link_local
+                        or addr.is_reserved or addr.is_unspecified):
+                    return {}, 'ssrf: base_url must not point to a private/reserved address'
+            except ValueError:
+                # hostname, not an IP literal — DNS not checked here
+                if host.endswith('.local') or not host:
+                    return {}, 'ssrf: base_url host not allowed'
+        except Exception:
+            return {}, 'base_url could not be parsed'
+    cleaned['base_url'] = base_url
+
+    # auth_token: optional but if provided must be 8-512 chars
+    auth_token = str(data.get('auth_token', '')).strip()
+    if auth_token:
+        if len(auth_token) < 8 or len(auth_token) > 512:
+            return {}, 'auth_token must be 8-512 characters'
+    cleaned['auth_token'] = auth_token  # plaintext, caller must encrypt
+
+    # is_default: optional bool
+    cleaned['is_default'] = bool(data.get('is_default', False))
+
+    return cleaned, None
 
 
 def user_has_claude_credentials(username: str) -> bool:
