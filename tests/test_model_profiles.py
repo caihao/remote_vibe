@@ -512,5 +512,53 @@ class TestBuildClaudeEnvWithProfiles(unittest.TestCase):
         self.assertNotIn('ANTHROPIC_BASE_URL', env)
 
 
+# ---------------------------------------------------------------------------
+# Task 6 tests: chat session lifecycle with active_profile_id
+# ---------------------------------------------------------------------------
+
+class TestChatSessionProfile(unittest.TestCase):
+    def setUp(self):
+        self.snap = _snapshot()
+        from werkzeug.security import generate_password_hash
+        profile = {'id': 'prof_chat', 'name': 'Test', 'base_url': '',
+                   'encrypted_auth_token': '', 'model': 'claude-opus-4-7',
+                   'small_fast_model': '', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [{
+            'username': 'alice',
+            'password_hash': generate_password_hash('pass'),
+            'role': 'user',
+            'model_profiles': [profile],
+        }]
+        app_module.AUTH['auth'] = {'enabled': True, 'username': 'admin',
+                                    'password_hash': generate_password_hash('adminpass')}
+
+    def tearDown(self):
+        with app_module.chat_sessions_lock:
+            app_module.chat_sessions.clear()
+        _restore(self.snap)
+
+    def test_get_session_returns_active_profile_id(self):
+        """A session dict that has active_profile_id exposes it via GET."""
+        sid = 'test-sid-profile'
+        with app_module.chat_sessions_lock:
+            app_module.chat_sessions[sid] = {
+                'username': 'alice',
+                'active_profile_id': 'prof_chat',
+                'messages': [],
+                'project': '/tmp',
+                'flags': {},
+            }
+        with flask_app.test_client() as client:
+            # Bypass login via session transaction to avoid rate limiter cross-test pollution
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
+            resp = client.get(f'/api/v1/session/{sid}')
+            self.assertEqual(resp.status_code, 200)
+            data = json.loads(resp.data)
+            self.assertEqual(data.get('active_profile_id'), 'prof_chat')
+
+
 if __name__ == '__main__':
     unittest.main()

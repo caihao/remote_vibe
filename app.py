@@ -2527,6 +2527,7 @@ def new_chat_session():
             'status': 'ready',
             'visibility': 'private',
             'owner': _creator,
+            'active_profile_id': data.get('profile_id') or get_default_profile_id(_creator),
         }
 
     # Save to disk
@@ -3462,6 +3463,13 @@ def handle_chat_message(data):
 
     # Build command and environment via the engine adapter (SSH-wrapped if remote)
     _chat_owner = session.get('username', '')
+    # Wire profile into flags before build_claude_env
+    if sess.get('active_profile_id'):
+        sess['flags']['active_profile_id'] = sess['active_profile_id']
+        if not sess['flags'].get('model'):
+            prof = load_profile(_chat_owner, sess['active_profile_id'])
+            if prof and prof.get('model'):
+                sess['flags']['model'] = prof['model']
     _engine = get_engine(sess['flags'].get('engine') or CONFIG.get('default_engine', 'claude'))
     cmd = _engine.build_command(sess['project'], sess['flags'], message, remote_host=remote_host)
     claude_env = _engine.build_env(sess['flags'], username=_chat_owner)
