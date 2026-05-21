@@ -560,5 +560,88 @@ class TestChatSessionProfile(unittest.TestCase):
             self.assertEqual(data.get('active_profile_id'), 'prof_chat')
 
 
+# ---------------------------------------------------------------------------
+# Task 7 tests: hot-switch profile for running chat sessions
+# ---------------------------------------------------------------------------
+
+class TestSwitchProfile(unittest.TestCase):
+    def setUp(self):
+        self.snap = _snapshot()
+        from werkzeug.security import generate_password_hash
+        p1 = {'id': 'prof_A', 'name': 'ProfileA', 'base_url': '',
+              'encrypted_auth_token': '', 'model': 'claude-opus-4-7',
+              'small_fast_model': '', 'is_default': True,
+              'created_at': '2026-01-01T00:00:00Z'}
+        p2 = {'id': 'prof_B', 'name': 'ProfileB', 'base_url': '',
+              'encrypted_auth_token': '', 'model': 'claude-sonnet-4-6',
+              'small_fast_model': '', 'is_default': False,
+              'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [{
+            'username': 'alice',
+            'password_hash': generate_password_hash('testpass123'),
+            'role': 'user',
+            'model_profiles': [p1, p2],
+        }]
+        app_module.AUTH['auth'] = {'enabled': True, 'username': 'admin',
+                                    'password_hash': generate_password_hash('adminpass')}
+        self.sid = 'switch-test-sid'
+        with app_module.chat_sessions_lock:
+            app_module.chat_sessions[self.sid] = {
+                'username': 'alice',
+                'active_profile_id': 'prof_A',
+                'claude_session_id': 'cs_test_123',
+                'messages': [],
+                'project': '/tmp',
+                'flags': {},
+            }
+
+    def tearDown(self):
+        with app_module.chat_sessions_lock:
+            app_module.chat_sessions.pop(self.sid, None)
+        _restore(self.snap)
+
+    def test_switch_profile_wrong_user_rejected(self):
+        """Bob cannot switch alice's session profile."""
+        app_module.AUTH['users'].append(_make_auth_user('bob'))
+        with flask_app.test_client() as client:
+            with client.session_transaction() as sess:
+                sess['username'] = 'bob'
+                sess['authenticated'] = True
+            resp = client.post(f'/api/v1/chat/{self.sid}/switch-profile',
+                               data=json.dumps({'profile_id': 'prof_B'}),
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 403)
+
+    def test_switch_profile_unknown_profile_rejected(self):
+        """Switching to a non-existent profile returns 404."""
+        with flask_app.test_client() as client:
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
+            resp = client.post(f'/api/v1/chat/{self.sid}/switch-profile',
+                               data=json.dumps({'profile_id': 'prof_XXXX'}),
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 404)
+
+    def test_switch_profile_updates_active_profile_id(self):
+        """Successful switch updates active_profile_id in chat_sessions."""
+        import unittest.mock as mock
+        with mock.patch.object(app_module, 'active_chat_processes', {}):
+            with mock.patch.object(app_module.socketio, 'emit', return_value=None):
+                with mock.patch.object(app_module, 'save_session', return_value=None):
+                    with flask_app.test_client() as client:
+                        with client.session_transaction() as sess:
+                            sess['username'] = 'alice'
+                            sess['authenticated'] = True
+                        csrf = _get_csrf(client)
+                        resp = client.post(f'/api/v1/chat/{self.sid}/switch-profile',
+                                           data=json.dumps({'profile_id': 'prof_B'}),
+                                           headers={'X-CSRF-Token': csrf, 'Content-Type': 'application/json'})
+                        self.assertIn(resp.status_code, (200, 202))
+                        with app_module.chat_sessions_lock:
+                            sess_data = app_module.chat_sessions.get(self.sid, {})
+                        self.assertEqual(sess_data.get('active_profile_id'), 'prof_B')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -6036,6 +6036,75 @@ def _run_profile_probe(username: str, profile: dict):
         return jsonify({'error': str(exc)[:200]}), 500
 
 
+# ============== Chat Profile Hot-Switch ==============
+
+@api_v1.route('/chat/<session_id>/switch-profile', methods=['POST'])
+@login_required
+def switch_chat_profile(session_id):
+    """Hot-switch the model profile for a running chat session.
+
+    Kills the current PTY, updates active_profile_id, and signals the
+    frontend to reconnect with the new profile via SocketIO.
+    """
+    username = session.get('username', '')
+    data = request.json or {}
+    new_profile_id = str(data.get('profile_id', '')).strip()
+
+    # Session ownership check
+    with chat_sessions_lock:
+        sess = chat_sessions.get(session_id)
+    if sess is None:
+        return jsonify({'error': 'session not found'}), 404
+    if sess.get('username') != username:
+        return jsonify({'error': 'forbidden'}), 403
+
+    # Profile ownership check
+    new_profile = load_profile(username, new_profile_id)
+    if new_profile is None:
+        return jsonify({'error': 'profile not found'}), 404
+
+    prev_profile_id = sess.get('active_profile_id', '')
+    claude_session_id = sess.get('claude_session_id', '')
+
+    # Update session record
+    with chat_sessions_lock:
+        if session_id in chat_sessions:
+            chat_sessions[session_id]['active_profile_id'] = new_profile_id
+            save_session(session_id)
+
+    # Kill existing PTY process if running
+    proc_info = active_chat_processes.get(session_id)
+    if proc_info:
+        proc = proc_info.get('process')
+        if proc and proc.poll() is None:
+            try:
+                import signal as _signal
+                proc.send_signal(_signal.SIGTERM)
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    proc.kill()
+            except Exception as exc:
+                logger.warning("PTY kill failed for %s: %s", session_id, exc)
+                with chat_sessions_lock:
+                    if session_id in chat_sessions:
+                        chat_sessions[session_id]['active_profile_id'] = prev_profile_id
+                        save_session(session_id)
+                return jsonify({'error': 'process_kill_failed: ' + str(exc)[:100]}), 500
+        active_chat_processes.pop(session_id, None)
+
+    audit_log('profile_switch', username, ip=request.remote_addr,
+               detail={'session_id': session_id, 'from_profile': prev_profile_id,
+                       'to_profile': new_profile_id})
+
+    # Signal frontend to clear terminal and reconnect
+    socketio.emit('chat:profile_switched',
+                  {'session_id': session_id, 'profile_id': new_profile_id,
+                   'claude_session_id': claude_session_id},
+                  room=session_id)
+    return jsonify({'ok': True, 'claude_session_id': claude_session_id})
+
+
 # ============== API Blueprint Registration ==============
 
 @api_v1.after_request
