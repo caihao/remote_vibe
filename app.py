@@ -1387,6 +1387,11 @@ def build_claude_command(project_path, flags, prompt=None, remote_host=None):
 
     if flags.get('verbose'):
         cmd.append('--verbose')
+    if flags.get('output_format') == 'stream-json':
+        cmd.append('--output-format')
+        cmd.append('stream-json')
+    if flags.get('include_partial_messages'):
+        cmd.append('--include-partial-messages')
     if flags.get('model'):
         sanitized_model = _sanitize_model_name(flags['model'])
         if sanitized_model:
@@ -3437,6 +3442,11 @@ def handle_chat_message(data):
 
     sess = chat_sessions[session_id]
 
+    # Update active profile if client sent one (profile hot-switch)
+    incoming_profile = data.get('profile_id')
+    if incoming_profile is not None:
+        sess['active_profile_id'] = incoming_profile
+
     # Add user message
     sess['messages'].append({
         'role': 'user',
@@ -3463,6 +3473,14 @@ def handle_chat_message(data):
 
     # Build command and environment via the engine adapter (SSH-wrapped if remote)
     _chat_owner = session.get('username', '')
+    # Chat mode: auto-approve commands and verbose output for real-time progress
+    if not sess['flags'].get('permission_mode'):
+        sess['flags']['permission_mode'] = 'auto'
+    if not sess['flags'].get('verbose'):
+        sess['flags']['verbose'] = True
+    # Stream JSON so backend can parse real-time text content line-by-line
+    sess['flags']['output_format'] = 'stream-json'
+    sess['flags']['include_partial_messages'] = True
     # Wire profile into flags before build_claude_env
     if sess.get('active_profile_id'):
         sess['flags']['active_profile_id'] = sess['active_profile_id']
@@ -3476,9 +3494,17 @@ def handle_chat_message(data):
 
     # For SSH mode, cwd is irrelevant (cd happens on remote)
     use_cwd = sess['project'] if not (remote_host and remote_host.get('mode') == 'ssh') else None
+    # Fallback to a valid directory if project path does not exist
+    if use_cwd and not os.path.isdir(use_cwd):
+        use_cwd = os.path.expanduser('~')
 
     def run_claude():
         process = None
+        response_text = []
+        heartbeat_stop = threading.Event()
+        # Ensure UTF-8 locale for Chinese character handling
+        claude_env['LC_ALL'] = 'C.UTF-8'
+        claude_env['LANG'] = 'C.UTF-8'
         try:
             process = subprocess.Popen(
                 cmd,
@@ -3490,33 +3516,83 @@ def handle_chat_message(data):
                 env=claude_env
             )
 
+            start_time = datetime.now()
             # Track the process for watchdog
             with active_chat_lock:
                 active_chat_processes[session_id] = {
                     'process': process,
-                    'started': datetime.now()
+                    'started': start_time
                 }
 
-            response_text = []
-            for line in iter(process.stdout.readline, ''):
-                response_text.append(line)
-                socketio.emit('chat_stream', {
-                    'session_id': session_id,
-                    'chunk': line
-                })
-
-                # Parse token usage from Claude CLI output
-                usage_match = re.search(r'(\d[\d,]*)\s*input.*?(\d[\d,]*)\s*output', line, re.IGNORECASE)
-                if not usage_match:
-                    usage_match = re.search(r'input[:\s]*(\d[\d,]*).*output[:\s]*(\d[\d,]*)', line, re.IGNORECASE)
-                if usage_match:
-                    input_tokens = int(usage_match.group(1).replace(',', ''))
-                    output_tokens = int(usage_match.group(2).replace(',', ''))
-                    record_token_usage(input_tokens, output_tokens, username=_chat_owner)
-                    socketio.emit('usage_update', {
+            def send_heartbeat():
+                while not heartbeat_stop.is_set():
+                    elapsed = int((datetime.now() - start_time).total_seconds())
+                    socketio.emit('chat_heartbeat', {
                         'session_id': session_id,
-                        'input_tokens': input_tokens,
-                        'output_tokens': output_tokens
+                        'elapsed': elapsed
+                    })
+                    heartbeat_stop.wait(5)
+
+            heartbeat_thread = threading.Thread(target=send_heartbeat, daemon=True)
+            heartbeat_thread.start()
+
+            for line in iter(process.stdout.readline, ''):
+                # Parse stream-json to extract text content for real-time display
+                stripped = line.strip()
+                if not stripped:
+                    continue
+
+                try:
+                    obj = json.loads(stripped)
+                    obj_type = obj.get('type', '')
+
+                    if obj_type == 'stream_event':
+                        event = obj.get('event', {})
+                        if event.get('type') == 'content_block_delta':
+                            delta = event.get('delta', {})
+                            delta_type = delta.get('type', '')
+                            if delta_type == 'text_delta':
+                                text = delta.get('text', '')
+                                if text:
+                                    response_text.append(text)
+                                    socketio.emit('chat_stream', {
+                                        'session_id': session_id,
+                                        'chunk': text
+                                    })
+                            elif delta_type == 'thinking_delta':
+                                thinking = delta.get('thinking', '')
+                                if thinking:
+                                    socketio.emit('chat_thinking', {
+                                        'session_id': session_id,
+                                        'chunk': thinking
+                                    })
+
+                    elif obj_type == 'assistant':
+                        # Extract usage from assistant message
+                        usage = obj.get('message', {}).get('usage', {})
+                        if usage:
+                            input_tokens = usage.get('input_tokens', 0)
+                            output_tokens = usage.get('output_tokens', 0)
+                            if input_tokens or output_tokens:
+                                record_token_usage(input_tokens, output_tokens, username=_chat_owner)
+                                socketio.emit('usage_update', {
+                                    'session_id': session_id,
+                                    'input_tokens': input_tokens,
+                                    'output_tokens': output_tokens
+                                })
+
+                    elif obj_type == 'result':
+                        # Capture result for session storage
+                        result_text = obj.get('result', '')
+                        if result_text:
+                            response_text.append(result_text)
+
+                except (json.JSONDecodeError, KeyError, TypeError):
+                    # Non-JSON line (e.g. stderr), pass through as-is
+                    response_text.append(line)
+                    socketio.emit('chat_stream', {
+                        'session_id': session_id,
+                        'chunk': line
                     })
 
             process.wait()
@@ -3536,14 +3612,15 @@ def handle_chat_message(data):
             })
 
         except Exception as e:
-            logger.error('Chat process failed for session %s: %s', session_id, e)
+            logger.error('Chat process failed for session %s: %s', session_id, e, exc_info=True)
             sess['status'] = 'error'
             save_session(session_id)
             socketio.emit('chat_error', {
                 'session_id': session_id,
-                'error': 'Chat process encountered an error'
+                'error': f'Chat process error: {e}'
             })
         finally:
+            heartbeat_stop.set()
             # Remove from tracking
             with active_chat_lock:
                 active_chat_processes.pop(session_id, None)

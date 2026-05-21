@@ -38,6 +38,7 @@ class ClaudeCodeWeb {
         this._streamFlushTimer = null;
         this._scrollTimer = null;
         this._streamFlushInterval = 50;
+        this._thinkingBuffer = '';
 
         // Auto-follow state
         this._autoFollow = true;
@@ -845,7 +846,24 @@ class ClaudeCodeWeb {
 
         this.socket.on('chat_stream', (data) => {
             if (data.session_id === this.currentSession?.id) {
+                // Hide thinking display once real text starts flowing
+                this._hideThinkingDisplay();
                 this.appendStreamChunk(data.chunk);
+            }
+        });
+
+        this.socket.on('chat_thinking', (data) => {
+            if (data.session_id === this.currentSession?.id) {
+                this._updateThinkingDisplay(data.chunk);
+            }
+        });
+
+        this.socket.on('chat_heartbeat', (data) => {
+            if (data.session_id === this.currentSession?.id) {
+                const mins = Math.floor(data.elapsed / 60);
+                const secs = data.elapsed % 60;
+                const elapsed = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+                this.elements.chatStatus.textContent = `Working... (${elapsed})`;
             }
         });
 
@@ -1959,6 +1977,9 @@ class ClaudeCodeWeb {
         const existingAnchor = this.elements.chatMessages.querySelector('.scroll-anchor');
         if (existingAnchor) existingAnchor.remove();
 
+        this._thinkingBuffer = '';
+        this._streamBuffer = '';
+
         const messageDiv = document.createElement('div');
         messageDiv.className = 'message assistant';
         messageDiv.id = 'streaming-message';
@@ -1982,6 +2003,17 @@ class ClaudeCodeWeb {
         }
     }
 
+    appendResultText(text) {
+        // Directly add to the streaming message content
+        const streamingMessage = document.getElementById('streaming-message');
+        if (streamingMessage) {
+            const content = streamingMessage.querySelector('.message-content');
+            this._scrollLock = true;
+            content.textContent += text;
+            this.scrollChatToBottom();
+        }
+    }
+
     _flushStreamBuffer() {
         this._streamFlushTimer = null;
 
@@ -1994,6 +2026,32 @@ class ClaudeCodeWeb {
             content.textContent += this._streamBuffer;
             this._streamBuffer = '';
             this.scrollChatToBottom();
+        }
+    }
+
+    _updateThinkingDisplay(thinking) {
+        this._thinkingBuffer += thinking;
+
+        let thinkingEl = document.getElementById('thinking-display');
+        if (!thinkingEl) {
+            const streamingMessage = document.getElementById('streaming-message');
+            if (!streamingMessage) return;
+
+            thinkingEl = document.createElement('div');
+            thinkingEl.id = 'thinking-display';
+            thinkingEl.className = 'thinking-display';
+            streamingMessage.insertBefore(thinkingEl, streamingMessage.querySelector('.message-content'));
+        }
+
+        thinkingEl.innerHTML = `<details open><summary>Thinking</summary><pre>${this._escapeHtml(this._thinkingBuffer)}</pre></details>`;
+        this.scrollChatToBottom();
+    }
+
+    _hideThinkingDisplay() {
+        const thinkingEl = document.getElementById('thinking-display');
+        if (thinkingEl) {
+            const details = thinkingEl.querySelector('details');
+            if (details) details.removeAttribute('open');
         }
     }
 
@@ -2010,6 +2068,13 @@ class ClaudeCodeWeb {
 
         const content = streamingMessage.querySelector('.message-content');
         const container = this.elements.chatMessages;
+
+        // Collapse thinking display on completion
+        const thinkingEl = document.getElementById('thinking-display');
+        if (thinkingEl) {
+            const details = thinkingEl.querySelector('details');
+            if (details) details.removeAttribute('open');
+        }
 
         // Persist assistant response to session object
         if (this.currentSession) {
