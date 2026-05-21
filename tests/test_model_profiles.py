@@ -308,7 +308,9 @@ class TestModelProfileRoutes(unittest.TestCase):
 
     def test_get_profiles_returns_empty_list(self):
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             resp = client.get('/api/v1/model-profiles')
             self.assertEqual(resp.status_code, 200)
             data = json.loads(resp.data)
@@ -322,7 +324,9 @@ class TestModelProfileRoutes(unittest.TestCase):
                    'is_default': True, 'created_at': '2026-01-01T00:00:00Z'}
         app_module.AUTH['users'] = [_make_auth_user(profiles=[profile])]
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             resp = client.get('/api/v1/model-profiles')
             raw = resp.data.decode()
             self.assertNotIn('secret-blob', raw)
@@ -332,7 +336,9 @@ class TestModelProfileRoutes(unittest.TestCase):
 
     def test_create_profile_minimal(self):
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             payload = {'name': 'New Profile', 'model': 'claude-opus-4-7'}
             resp = client.post('/api/v1/model-profiles',
                                data=json.dumps(payload),
@@ -344,7 +350,9 @@ class TestModelProfileRoutes(unittest.TestCase):
 
     def test_create_profile_ssrf_rejected(self):
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             payload = {'name': 'Bad', 'model': 'x',
                        'base_url': 'https://192.168.1.1/api'}
             resp = client.post('/api/v1/model-profiles',
@@ -361,7 +369,9 @@ class TestModelProfileRoutes(unittest.TestCase):
                     for i in range(20)]
         app_module.AUTH['users'] = [_make_auth_user(profiles=profiles)]
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             payload = {'name': 'One Too Many', 'model': 'x'}
             resp = client.post('/api/v1/model-profiles',
                                data=json.dumps(payload),
@@ -371,7 +381,9 @@ class TestModelProfileRoutes(unittest.TestCase):
 
     def test_create_profile_requires_csrf(self):
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             resp = client.post('/api/v1/model-profiles',
                                data=json.dumps({'name': 'X', 'model': 'y'}),
                                content_type='application/json')
@@ -387,7 +399,9 @@ class TestModelProfileRoutes(unittest.TestCase):
             _make_auth_user('bob'),
         ]
         with flask_app.test_client() as client:
-            _login(client, 'bob')
+            with client.session_transaction() as sess:
+                sess['username'] = 'bob'
+                sess['authenticated'] = True
             resp = client.put('/api/v1/model-profiles/prof_aaaa',
                               data=json.dumps({'name': 'Hijack', 'model': 'x'}),
                               headers=_csrf_headers(client))
@@ -395,7 +409,9 @@ class TestModelProfileRoutes(unittest.TestCase):
 
     def test_delete_profile_not_found(self):
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             resp = client.delete('/api/v1/model-profiles/prof_none',
                                  headers=_csrf_headers(client))
             self.assertEqual(resp.status_code, 404)
@@ -413,7 +429,9 @@ class TestModelProfileRoutes(unittest.TestCase):
             }
         try:
             with flask_app.test_client() as client:
-                _login(client)
+                with client.session_transaction() as sess:
+                    sess['username'] = 'alice'
+                    sess['authenticated'] = True
                 resp = client.delete('/api/v1/model-profiles/prof_active',
                                      headers=_csrf_headers(client))
                 self.assertEqual(resp.status_code, 422)
@@ -431,7 +449,9 @@ class TestModelProfileRoutes(unittest.TestCase):
               'is_default': False, 'created_at': '2026-01-01T00:00:00Z'}
         app_module.AUTH['users'] = [_make_auth_user(profiles=[p1, p2])]
         with flask_app.test_client() as client:
-            _login(client)
+            with client.session_transaction() as sess:
+                sess['username'] = 'alice'
+                sess['authenticated'] = True
             resp = client.post('/api/v1/model-profiles/prof_2222/default',
                                headers=_csrf_headers(client))
             self.assertEqual(resp.status_code, 200)
