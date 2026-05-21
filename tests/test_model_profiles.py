@@ -41,6 +41,46 @@ def _restore(snap):
 
 
 # ---------------------------------------------------------------------------
+# Auth / CSRF helpers (mirrored from test_routes.py)
+# ---------------------------------------------------------------------------
+
+def _get_csrf(client):
+    """Fetch a CSRF token for the current session."""
+    resp = client.get('/api/csrf-token')
+    return json.loads(resp.data)['csrf_token']
+
+
+def _csrf_headers(client):
+    """Return headers dict with a valid CSRF token and JSON content type."""
+    return {'X-CSRF-Token': _get_csrf(client),
+            'Content-Type': 'application/json'}
+
+
+def _login(client, username='alice', password='alicepass'):
+    """POST /login with JSON credentials and return the response."""
+    return client.post(
+        '/login',
+        data=json.dumps({'username': username, 'password': password}),
+        content_type='application/json',
+    )
+
+
+def _make_auth_user(username='alice', password='alicepass', role='user',
+                    profiles=None):
+    """Build a user dict suitable for AUTH['users']."""
+    from werkzeug.security import generate_password_hash
+    pw_hash = generate_password_hash(password)
+    user = {
+        'username': username,
+        'password_hash': pw_hash,
+        'role': role,
+    }
+    if profiles is not None:
+        user['model_profiles'] = profiles
+    return user
+
+
+# ---------------------------------------------------------------------------
 # Task 1 tests: crypto helpers
 # ---------------------------------------------------------------------------
 
@@ -244,6 +284,161 @@ class TestStartupMigration(unittest.TestCase):
             self.assertEqual(profiles[0]['id'], 'prof_kept')
         finally:
             _restore(snap)
+
+
+# ---------------------------------------------------------------------------
+# Task 4 tests: model profile CRUD REST routes
+# ---------------------------------------------------------------------------
+
+class TestModelProfileRoutes(unittest.TestCase):
+    def setUp(self):
+        from werkzeug.security import generate_password_hash
+        self.snap = _snapshot()
+        app_module.AUTH['auth'] = {'enabled': True, 'username': 'admin',
+                                    'password_hash': generate_password_hash('adminpass')}
+        app_module.AUTH['users'] = [_make_auth_user()]
+
+    def tearDown(self):
+        _restore(self.snap)
+
+    def test_get_profiles_requires_login(self):
+        with flask_app.test_client() as client:
+            resp = client.get('/api/v1/model-profiles')
+            self.assertEqual(resp.status_code, 401)
+
+    def test_get_profiles_returns_empty_list(self):
+        with flask_app.test_client() as client:
+            _login(client)
+            resp = client.get('/api/v1/model-profiles')
+            self.assertEqual(resp.status_code, 200)
+            data = json.loads(resp.data)
+            self.assertIn('profiles', data)
+            self.assertEqual(data['profiles'], [])
+
+    def test_get_profiles_does_not_expose_token(self):
+        profile = {'id': 'prof_1111', 'name': 'Test', 'base_url': '',
+                   'encrypted_auth_token': 'secret-blob',
+                   'model': 'claude-opus-4-7', 'small_fast_model': '',
+                   'is_default': True, 'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [_make_auth_user(profiles=[profile])]
+        with flask_app.test_client() as client:
+            _login(client)
+            resp = client.get('/api/v1/model-profiles')
+            raw = resp.data.decode()
+            self.assertNotIn('secret-blob', raw)
+            self.assertNotIn('encrypted_auth_token', raw)
+            data = json.loads(resp.data)
+            self.assertTrue(data['profiles'][0]['has_token'])
+
+    def test_create_profile_minimal(self):
+        with flask_app.test_client() as client:
+            _login(client)
+            payload = {'name': 'New Profile', 'model': 'claude-opus-4-7'}
+            resp = client.post('/api/v1/model-profiles',
+                               data=json.dumps(payload),
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 201)
+            data = json.loads(resp.data)
+            self.assertIn('id', data)
+            self.assertTrue(data['id'].startswith('prof_'))
+
+    def test_create_profile_ssrf_rejected(self):
+        with flask_app.test_client() as client:
+            _login(client)
+            payload = {'name': 'Bad', 'model': 'x',
+                       'base_url': 'https://192.168.1.1/api'}
+            resp = client.post('/api/v1/model-profiles',
+                               data=json.dumps(payload),
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 422)
+            data = json.loads(resp.data)
+            self.assertIn('ssrf', data.get('error', '').lower())
+
+    def test_create_profile_quota_exceeded(self):
+        profiles = [{'id': f'prof_{i:04x}', 'name': f'P{i}', 'base_url': '',
+                     'encrypted_auth_token': '', 'model': 'x', 'small_fast_model': '',
+                     'is_default': i == 0, 'created_at': '2026-01-01T00:00:00Z'}
+                    for i in range(20)]
+        app_module.AUTH['users'] = [_make_auth_user(profiles=profiles)]
+        with flask_app.test_client() as client:
+            _login(client)
+            payload = {'name': 'One Too Many', 'model': 'x'}
+            resp = client.post('/api/v1/model-profiles',
+                               data=json.dumps(payload),
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 422)
+            self.assertIn('quota', json.loads(resp.data).get('error', ''))
+
+    def test_create_profile_requires_csrf(self):
+        with flask_app.test_client() as client:
+            _login(client)
+            resp = client.post('/api/v1/model-profiles',
+                               data=json.dumps({'name': 'X', 'model': 'y'}),
+                               content_type='application/json')
+            self.assertEqual(resp.status_code, 403)
+
+    def test_put_profile_owner_check(self):
+        profile = {'id': 'prof_aaaa', 'name': 'Alice P', 'base_url': '',
+                   'encrypted_auth_token': '', 'model': 'claude-opus-4-7',
+                   'small_fast_model': '', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [
+            _make_auth_user('alice', profiles=[profile]),
+            _make_auth_user('bob'),
+        ]
+        with flask_app.test_client() as client:
+            _login(client, 'bob')
+            resp = client.put('/api/v1/model-profiles/prof_aaaa',
+                              data=json.dumps({'name': 'Hijack', 'model': 'x'}),
+                              headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 403)
+
+    def test_delete_profile_not_found(self):
+        with flask_app.test_client() as client:
+            _login(client)
+            resp = client.delete('/api/v1/model-profiles/prof_none',
+                                 headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 404)
+
+    def test_delete_active_profile_rejected(self):
+        profile = {'id': 'prof_active', 'name': 'Active', 'base_url': '',
+                   'encrypted_auth_token': '', 'model': 'x',
+                   'small_fast_model': '', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [_make_auth_user(profiles=[profile])]
+        sid = 'test-session-del'
+        with app_module.chat_sessions_lock:
+            app_module.chat_sessions[sid] = {
+                'username': 'alice', 'active_profile_id': 'prof_active'
+            }
+        try:
+            with flask_app.test_client() as client:
+                _login(client)
+                resp = client.delete('/api/v1/model-profiles/prof_active',
+                                     headers=_csrf_headers(client))
+                self.assertEqual(resp.status_code, 422)
+                self.assertIn('active', json.loads(resp.data).get('error', '').lower())
+        finally:
+            with app_module.chat_sessions_lock:
+                app_module.chat_sessions.pop(sid, None)
+
+    def test_set_default_updates_is_default(self):
+        p1 = {'id': 'prof_1111', 'name': 'P1', 'base_url': '',
+              'encrypted_auth_token': '', 'model': 'x', 'small_fast_model': '',
+              'is_default': True, 'created_at': '2026-01-01T00:00:00Z'}
+        p2 = {'id': 'prof_2222', 'name': 'P2', 'base_url': '',
+              'encrypted_auth_token': '', 'model': 'x', 'small_fast_model': '',
+              'is_default': False, 'created_at': '2026-01-01T00:00:00Z'}
+        app_module.AUTH['users'] = [_make_auth_user(profiles=[p1, p2])]
+        with flask_app.test_client() as client:
+            _login(client)
+            resp = client.post('/api/v1/model-profiles/prof_2222/default',
+                               headers=_csrf_headers(client))
+            self.assertEqual(resp.status_code, 200)
+            profiles = app_module.get_user_profiles('alice')
+            defaults = [p for p in profiles if p['is_default']]
+            self.assertEqual(len(defaults), 1)
+            self.assertEqual(defaults[0]['id'], 'prof_2222')
 
 
 if __name__ == '__main__':

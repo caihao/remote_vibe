@@ -5781,6 +5781,235 @@ def api_tunnel_stop():
     return jsonify({'running': False, 'url': None})
 
 
+# ============== Model Profile Routes ==============
+
+@api_v1.route('/model-profiles', methods=['GET'])
+@login_required
+def list_model_profiles():
+    username = session.get('username', '')
+    profiles = get_user_profiles(username)
+    result = []
+    for p in profiles:
+        result.append({
+            'id': p['id'],
+            'name': p['name'],
+            'base_url': p.get('base_url', ''),
+            'model': p.get('model', ''),
+            'small_fast_model': p.get('small_fast_model', ''),
+            'is_default': p.get('is_default', False),
+            'has_token': bool(p.get('encrypted_auth_token', '')),
+            'disabled': p.get('disabled', False),
+        })
+    return jsonify({'profiles': result})
+
+
+@api_v1.route('/model-profiles', methods=['POST'])
+@login_required
+@csrf_protect
+def create_model_profile():
+    username = session.get('username', '')
+    if not check_rate_limit(f'profile_crud:{username}', request.remote_addr, 30, 60):
+        return jsonify({'error': 'rate_limited'}), 429
+    data = request.json or {}
+    profiles = get_user_profiles(username)
+    if len(profiles) >= 20:
+        return jsonify({'error': 'quota_exceeded: max 20 profiles per user'}), 422
+    cleaned, err = validate_model_profile_input(data)
+    if err:
+        return jsonify({'error': err}), 422
+    if any(p['name'] == cleaned['name'] for p in profiles):
+        return jsonify({'error': 'name_conflict: a profile with this name already exists'}), 422
+    profile_id = 'prof_' + secrets.token_hex(4)
+    encrypted_token = ''
+    if cleaned.get('auth_token'):
+        encrypted_token = encrypt_profile_token(cleaned['auth_token'], username, profile_id)
+    is_default = cleaned.get('is_default', False) or len(profiles) == 0
+    if is_default:
+        for p in profiles:
+            p['is_default'] = False
+    new_profile = {
+        'id': profile_id,
+        'name': cleaned['name'],
+        'base_url': cleaned.get('base_url', ''),
+        'encrypted_auth_token': encrypted_token,
+        'model': cleaned['model'],
+        'small_fast_model': cleaned.get('small_fast_model', ''),
+        'is_default': is_default,
+        'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
+    users = AUTH.get('users', [])
+    user = next((u for u in users if u['username'] == username), None)
+    if user is None:
+        return jsonify({'error': 'user not found'}), 404
+    user.setdefault('model_profiles', []).append(new_profile)
+    save_auth(AUTH)
+    audit_log('profile_create', username,
+               ip=request.remote_addr,
+               detail={'profile_id': profile_id, 'name': cleaned['name'],
+                       'has_base_url': bool(cleaned.get('base_url')),
+                       'base_url_host': urllib.parse.urlparse(
+                           cleaned.get('base_url', '')).hostname or ''})
+    return jsonify({'id': profile_id, 'name': cleaned['name']}), 201
+
+
+@api_v1.route('/model-profiles/<pid>', methods=['PUT'])
+@login_required
+@csrf_protect
+def update_model_profile(pid):
+    username = session.get('username', '')
+    if not check_rate_limit(f'profile_crud:{username}', request.remote_addr, 30, 60):
+        return jsonify({'error': 'rate_limited'}), 429
+    profile = load_profile(username, pid)
+    if profile is None:
+        # Check if profile exists under a different user (403 vs 404)
+        for u in AUTH.get('users', []):
+            if u['username'] != username:
+                for p in u.get('model_profiles', []):
+                    if p['id'] == pid:
+                        return jsonify({'error': 'forbidden: not your profile'}), 403
+        return jsonify({'error': 'profile not found'}), 404
+    data = request.json or {}
+    cleaned, err = validate_model_profile_input(data)
+    if err:
+        return jsonify({'error': err}), 422
+    other_profiles = [p for p in get_user_profiles(username) if p['id'] != pid]
+    if any(p['name'] == cleaned['name'] for p in other_profiles):
+        return jsonify({'error': 'name_conflict: a profile with this name already exists'}), 422
+    profile['name'] = cleaned['name']
+    profile['base_url'] = cleaned.get('base_url', '')
+    profile['model'] = cleaned['model']
+    profile['small_fast_model'] = cleaned.get('small_fast_model', '')
+    if cleaned.get('auth_token'):
+        profile['encrypted_auth_token'] = encrypt_profile_token(
+            cleaned['auth_token'], username, pid)
+    changed_fields = ['name', 'base_url', 'model', 'small_fast_model']
+    if cleaned.get('auth_token'):
+        changed_fields.append('token')
+    save_auth(AUTH)
+    audit_log('profile_update', username, ip=request.remote_addr,
+               detail={'profile_id': pid, 'changed_fields': changed_fields})
+    return jsonify({'ok': True})
+
+
+@api_v1.route('/model-profiles/<pid>', methods=['DELETE'])
+@login_required
+@csrf_protect
+def delete_model_profile(pid):
+    username = session.get('username', '')
+    if not check_rate_limit(f'profile_crud:{username}', request.remote_addr, 30, 60):
+        return jsonify({'error': 'rate_limited'}), 429
+    profile = load_profile(username, pid)
+    if profile is None:
+        return jsonify({'error': 'profile not found'}), 404
+    with chat_sessions_lock:
+        for sess in chat_sessions.values():
+            if (sess.get('username') == username
+                    and sess.get('active_profile_id') == pid):
+                return jsonify({'error': 'active: switch to another profile before deleting'}), 422
+    users = AUTH.get('users', [])
+    user = next((u for u in users if u['username'] == username), None)
+    if user is None:
+        return jsonify({'error': 'user not found'}), 404
+    user['model_profiles'] = [p for p in user.get('model_profiles', []) if p['id'] != pid]
+    if profile.get('is_default') and user['model_profiles']:
+        user['model_profiles'][0]['is_default'] = True
+    save_auth(AUTH)
+    audit_log('profile_delete', username, ip=request.remote_addr,
+               detail={'profile_id': pid})
+    return jsonify({'ok': True})
+
+
+@api_v1.route('/model-profiles/<pid>/default', methods=['POST'])
+@login_required
+@csrf_protect
+def set_default_model_profile(pid):
+    username = session.get('username', '')
+    users = AUTH.get('users', [])
+    user = next((u for u in users if u['username'] == username), None)
+    if user is None:
+        return jsonify({'error': 'user not found'}), 404
+    profiles = user.get('model_profiles', [])
+    target = next((p for p in profiles if p['id'] == pid), None)
+    if target is None:
+        return jsonify({'error': 'profile not found'}), 404
+    for p in profiles:
+        p['is_default'] = p['id'] == pid
+    save_auth(AUTH)
+    audit_log('profile_set_default', username, ip=request.remote_addr,
+               detail={'profile_id': pid})
+    return jsonify({'ok': True})
+
+
+# IMPORTANT: static route BEFORE parametric — Flask registers in order
+@api_v1.route('/model-profiles/test', methods=['POST'])
+@login_required
+@csrf_protect
+def test_model_profile_anonymous():
+    username = session.get('username', '')
+    if not check_rate_limit(f'profile_test:{username}', request.remote_addr, 3, 60):
+        return jsonify({'error': 'rate_limited'}), 429
+    data = request.json or {}
+    cleaned, err = validate_model_profile_input(data)
+    if err:
+        return jsonify({'error': err}), 422
+    profile = {
+        'id': '__probe__',
+        'base_url': cleaned.get('base_url', ''),
+        'encrypted_auth_token': '',
+        'model': cleaned['model'],
+        'small_fast_model': cleaned.get('small_fast_model', ''),
+    }
+    profile['_raw_token'] = cleaned.get('auth_token', '')
+    return _run_profile_probe(username, profile)
+
+
+@api_v1.route('/model-profiles/<pid>/test', methods=['POST'])
+@login_required
+@csrf_protect
+def test_model_profile(pid):
+    username = session.get('username', '')
+    if not check_rate_limit(f'profile_test:{username}', request.remote_addr, 3, 60):
+        return jsonify({'error': 'rate_limited'}), 429
+    profile = load_profile(username, pid)
+    if profile is None:
+        return jsonify({'error': 'profile not found'}), 404
+    return _run_profile_probe(username, profile)
+
+
+def _run_profile_probe(username: str, profile: dict):
+    import subprocess as _sp
+    env = os.environ.copy()
+    base_url = profile.get('base_url', '')
+    if base_url:
+        env['ANTHROPIC_BASE_URL'] = base_url
+    raw_token = profile.get('_raw_token', '')
+    if raw_token:
+        env['ANTHROPIC_AUTH_TOKEN'] = raw_token
+        env.pop('ANTHROPIC_API_KEY', None)
+    elif profile.get('encrypted_auth_token'):
+        try:
+            token = decrypt_profile_token(
+                profile['encrypted_auth_token'], username, profile['id'])
+            env['ANTHROPIC_AUTH_TOKEN'] = token
+            env.pop('ANTHROPIC_API_KEY', None)
+        except Exception:
+            return jsonify({'error': 'profile token decryption failed'}), 500
+    try:
+        result = _sp.run(['claude', '--version'], env=env, capture_output=True,
+                         timeout=5, text=True)
+        if result.returncode == 0:
+            audit_log('profile_test', username, detail={'profile_id': profile['id'],
+                                                          'result': 'ok'})
+            return jsonify({'ok': True, 'version': result.stdout.strip()})
+        return jsonify({'ok': False, 'error': result.stderr.strip()[:200]}), 200
+    except _sp.TimeoutExpired:
+        audit_log('profile_test', username, detail={'profile_id': profile['id'],
+                                                      'result': 'timeout'})
+        return jsonify({'error': 'timeout: claude --version did not respond in 5s'}), 504
+    except Exception as exc:
+        return jsonify({'error': str(exc)[:200]}), 500
+
+
 # ============== API Blueprint Registration ==============
 
 @api_v1.after_request
