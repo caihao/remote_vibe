@@ -441,5 +441,76 @@ class TestModelProfileRoutes(unittest.TestCase):
             self.assertEqual(defaults[0]['id'], 'prof_2222')
 
 
+# ---------------------------------------------------------------------------
+# Task 5 tests: build_claude_env with active_profile_id
+# ---------------------------------------------------------------------------
+
+class TestBuildClaudeEnvWithProfiles(unittest.TestCase):
+    ANTHROPIC_ENV_VARS = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN',
+                          'ANTHROPIC_API_KEY', 'ANTHROPIC_SMALL_FAST_MODEL')
+
+    def setUp(self):
+        self.snap = _snapshot()
+        self._saved_env = {}
+        for var in self.ANTHROPIC_ENV_VARS:
+            if var in os.environ:
+                self._saved_env[var] = os.environ.pop(var)
+
+    def tearDown(self):
+        _restore(self.snap)
+        for var, value in self._saved_env.items():
+            os.environ[var] = value
+
+    def _inject_user_with_profile(self, profile):
+        from werkzeug.security import generate_password_hash
+        app_module.AUTH['users'] = [{
+            'username': 'alice',
+            'password_hash': generate_password_hash('pass'),
+            'role': 'user',
+            'encrypted_api_key': '',
+            'model_profiles': [profile],
+        }]
+
+    def test_official_profile_no_env_injection(self):
+        """Official profile (empty base_url) does not inject ANTHROPIC_BASE_URL."""
+        profile = {'id': 'prof_off', 'name': 'Official', 'base_url': '',
+                   'encrypted_auth_token': '', 'model': 'claude-opus-4-7',
+                   'small_fast_model': '', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        self._inject_user_with_profile(profile)
+        env = app_module.build_claude_env({'active_profile_id': 'prof_off'}, username='alice')
+        self.assertNotIn('ANTHROPIC_BASE_URL', env)
+        self.assertNotIn('ANTHROPIC_AUTH_TOKEN', env)
+
+    def test_proxy_profile_injects_base_url_and_token(self):
+        """Proxy profile injects BASE_URL and AUTH_TOKEN, removes API_KEY."""
+        encrypted = app_module.encrypt_profile_token('sk-proxy-token', 'alice', 'prof_prx')
+        profile = {'id': 'prof_prx', 'name': 'Proxy', 'base_url': 'https://api.example.com',
+                   'encrypted_auth_token': encrypted, 'model': 'deepseek-chat',
+                   'small_fast_model': '', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        self._inject_user_with_profile(profile)
+        env = app_module.build_claude_env({'active_profile_id': 'prof_prx'}, username='alice')
+        self.assertEqual(env.get('ANTHROPIC_BASE_URL'), 'https://api.example.com')
+        self.assertEqual(env.get('ANTHROPIC_AUTH_TOKEN'), 'sk-proxy-token')
+        self.assertNotIn('ANTHROPIC_API_KEY', env)
+
+    def test_proxy_profile_injects_small_fast_model(self):
+        """small_fast_model field is injected as ANTHROPIC_SMALL_FAST_MODEL."""
+        encrypted = app_module.encrypt_profile_token('sk-x', 'alice', 'prof_sfm')
+        profile = {'id': 'prof_sfm', 'name': 'SFM', 'base_url': 'https://api.example.com',
+                   'encrypted_auth_token': encrypted, 'model': 'deepseek-chat',
+                   'small_fast_model': 'deepseek-chat', 'is_default': True,
+                   'created_at': '2026-01-01T00:00:00Z'}
+        self._inject_user_with_profile(profile)
+        env = app_module.build_claude_env({'active_profile_id': 'prof_sfm'}, username='alice')
+        self.assertEqual(env.get('ANTHROPIC_SMALL_FAST_MODEL'), 'deepseek-chat')
+
+    def test_no_active_profile_id_unchanged(self):
+        """flags without active_profile_id leaves env unchanged (old path)."""
+        env = app_module.build_claude_env({}, username='alice')
+        self.assertNotIn('ANTHROPIC_BASE_URL', env)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1344,6 +1344,24 @@ def build_claude_env(flags, username=None):
     if flags.get('agent_teams'):
         env['CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS'] = '1'
 
+    # Model profile injection — overrides per-user API key when active_profile_id set
+    if pid := flags.get('active_profile_id'):
+        prof = load_profile(username or '', pid)
+        if prof and prof.get('base_url'):
+            env['ANTHROPIC_BASE_URL'] = prof['base_url']
+        if prof and prof.get('encrypted_auth_token'):
+            try:
+                token = decrypt_profile_token(
+                    prof['encrypted_auth_token'], username or '', pid)
+                if token:
+                    env['ANTHROPIC_AUTH_TOKEN'] = token
+                    env.pop('ANTHROPIC_API_KEY', None)
+            except Exception as exc:
+                logger.warning("Profile token decryption failed for %s/%s: %s",
+                               username, pid, exc)
+        if prof and prof.get('small_fast_model'):
+            env['ANTHROPIC_SMALL_FAST_MODEL'] = prof['small_fast_model']
+
     return env
 
 
