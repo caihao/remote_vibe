@@ -32,6 +32,7 @@ html, body {
 #app {
     display: flex;
     height: 100vh;
+    height: 100dvh; /* dynamic viewport height — shrinks when mobile keyboard opens */
 }
 
 /* Scrollable areas */
@@ -540,6 +541,7 @@ html, body {
     flex-direction: column;
     background: #000;
     overflow: hidden;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Session Tabs */
@@ -747,6 +749,7 @@ html, body {
 /* Chat Input */
 #chat-input-area {
     padding: 12px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     background: var(--bg-secondary);
     border-top: 1px solid var(--border-color);
 }
@@ -915,6 +918,8 @@ html, body {
     flex: 1;
     padding: 8px;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    min-height: 0; /* allow flex shrink for nested scroll */
 }
 
 .sidebar-section {
@@ -3541,7 +3546,9 @@ html, body {
         transform: translateX(-110%);
         transition: transform 0.25s ease;
         resize: none;
-        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
     }
 
     #sidebar.sidebar-open {
@@ -3573,6 +3580,33 @@ html, body {
     .view-tab {
         min-height: 44px;
         padding: 10px 14px;
+    }
+
+    /* Compact sidebar elements to maximize scrollable project area */
+    .sidebar-header {
+        padding: 10px 12px;
+    }
+    .sidebar-header h1 {
+        font-size: 1.1rem;
+    }
+    #usage-display {
+        padding: 4px 12px;
+        font-size: 0.75rem;
+    }
+    .mode-tabs {
+        min-height: 0;
+    }
+    .mode-tab {
+        min-height: 36px;
+        padding: 6px 10px;
+        font-size: 0.8rem;
+    }
+    .path-nav {
+        padding: 6px;
+    }
+    .project-item {
+        padding: 8px 10px;
+        margin-bottom: 4px;
     }
 
     /* Settings: stack vertically */

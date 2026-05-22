@@ -1270,6 +1270,12 @@ class ClaudeCodeWeb {
             }
         });
 
+        // Mobile keyboard-aware layout via visualViewport API
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', () => this._handleViewportResize());
+            window.visualViewport.addEventListener('scroll', () => this._handleViewportResize());
+        }
+
         // Deploy CLAUDE.md
         document.getElementById('btn-init-wizard').addEventListener('click', () => {
             if (this.selectedProject) this.deployClaudeMd(this.selectedProject);
@@ -1412,6 +1418,44 @@ class ClaudeCodeWeb {
                 document.getElementById('sidebar').classList.remove('sidebar-open');
                 sidebarOverlay.classList.remove('visible');
             });
+        }
+    }
+
+    _handleViewportResize() {
+        const keyboardHeight = window.innerHeight - window.visualViewport.height;
+
+        if (keyboardHeight > 150) {
+            // Keyboard is open. Add padding to BODY so content outgrows
+            // the viewport and the page becomes scrollable. User can
+            // drag/swipe to see the terminal cursor or chat input.
+            document.body.style.paddingBottom = `${keyboardHeight}px`;
+            document.body.style.overflow = 'auto';
+            document.documentElement.style.overflow = 'auto';
+
+            // Let the browser scroll the focused element into view
+            requestAnimationFrame(() => {
+                const el = document.activeElement;
+                if (el && el.tagName !== 'BODY') {
+                    el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+                }
+                if (this.currentSession) {
+                    this.scrollChatToBottom(true);
+                }
+            });
+        } else {
+            // Keyboard closed — restore
+            document.body.style.paddingBottom = '';
+            document.body.style.overflow = '';
+            document.documentElement.style.overflow = '';
+            window.scrollTo(0, 0);
+        }
+
+        // Refit terminal
+        if (this.activeTerminalId) {
+            const term = this.terminals[this.activeTerminalId];
+            if (term && term.fitAddon) {
+                setTimeout(() => term.fitAddon.fit(), 200);
+            }
         }
     }
 

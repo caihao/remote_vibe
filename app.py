@@ -2795,7 +2795,8 @@ def handle_disconnect():
                         pass
                     active_terminals.pop(tid, None)
                     if tmux_name:
-                        logger.info("Disconnect grace expired — detached tmux %s", tmux_name)
+                        _tmux_kill_session(tmux_name)
+                        logger.info("Disconnect grace expired — killed tmux %s", tmux_name)
 
     timer = threading.Timer(CONFIG['disconnect_grace_secs'], _expire_disconnect)
     with pending_disconnect_lock:
