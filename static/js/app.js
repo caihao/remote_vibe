@@ -1425,32 +1425,51 @@ class ClaudeCodeWeb {
         const keyboardHeight = window.innerHeight - window.visualViewport.height;
 
         if (keyboardHeight > 150) {
-            // Keyboard is open. Add padding to BODY so content outgrows
-            // the viewport and the page becomes scrollable. User can
-            // drag/swipe to see the terminal cursor or chat input.
-            document.body.style.paddingBottom = `${keyboardHeight}px`;
-            document.body.style.overflow = 'auto';
-            document.documentElement.style.overflow = 'auto';
+            // Keyboard is open
+            if (this.activeTerminalId) {
+                // Terminal mode: shrink container so xterm.js hidden textarea
+                // stays above the keyboard. More reliable than scrolling.
+                const container = document.getElementById('terminal-container');
+                if (container) {
+                    const rect = container.getBoundingClientRect();
+                    const availableHeight = window.visualViewport.height - rect.top - 4;
+                    if (availableHeight > 100) {
+                        container.style.height = availableHeight + 'px';
+                        container.style.flex = 'none';
+                    }
+                }
+            } else {
+                // Chat mode: make body scrollable so input area can be scrolled into view
+                document.body.style.paddingBottom = `${keyboardHeight}px`;
+                document.body.style.overflow = 'auto';
+                document.documentElement.style.overflow = 'auto';
 
-            // Let the browser scroll the focused element into view
-            requestAnimationFrame(() => {
-                const el = document.activeElement;
-                if (el && el.tagName !== 'BODY') {
-                    el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
-                }
-                if (this.currentSession) {
-                    this.scrollChatToBottom(true);
-                }
-            });
+                requestAnimationFrame(() => {
+                    const el = document.activeElement;
+                    if (el && el.tagName !== 'BODY') {
+                        el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+                    }
+                    if (this.currentSession) {
+                        this.scrollChatToBottom(true);
+                    }
+                });
+            }
         } else {
             // Keyboard closed — restore
             document.body.style.paddingBottom = '';
             document.body.style.overflow = '';
             document.documentElement.style.overflow = '';
+
+            const container = document.getElementById('terminal-container');
+            if (container) {
+                container.style.height = '';
+                container.style.flex = '';
+            }
+
             window.scrollTo(0, 0);
         }
 
-        // Refit terminal
+        // Refit terminal after resize
         if (this.activeTerminalId) {
             const term = this.terminals[this.activeTerminalId];
             if (term && term.fitAddon) {
@@ -1611,6 +1630,17 @@ class ClaudeCodeWeb {
         const webLinksAddon = new WebLinksAddon.WebLinksAddon();
         terminal.loadAddon(fitAddon);
         terminal.loadAddon(webLinksAddon);
+
+        // WebGL renderer for smoother output on supported devices
+        try {
+            const webglAddon = new WebglAddon.WebglAddon();
+            terminal.loadAddon(webglAddon);
+            webglAddon.onContextLoss(() => {
+                webglAddon.dispose();
+            });
+        } catch (e) {
+            // WebGL not available, fall back to DOM renderer
+        }
 
         terminal.open(container);
 

@@ -3542,13 +3542,15 @@ html, body {
         width: 85vw;
         max-width: 340px;
         min-width: unset;
+        max-height: none;
+        height: auto;
         z-index: 100;
         transform: translateX(-110%);
         transition: transform 0.25s ease;
         resize: none;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+        display: block;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
     }
 
     #sidebar.sidebar-open {
@@ -3607,6 +3609,13 @@ html, body {
     .project-item {
         padding: 8px 10px;
         margin-bottom: 4px;
+    }
+
+    /* Sidebar itself scrolls on mobile — disable nested scroll */
+    .sidebar-sections {
+        flex: none;
+        overflow-y: visible;
+        min-height: 0;
     }
 
     /* Settings: stack vertically */

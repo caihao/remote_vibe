@@ -2988,7 +2988,7 @@ def _attach_to_tmux(terminal_id, tmux_name, project_path, flags, remote_host_id,
                 try:
                     r, _, _ = select.select([fd], [], [], 0.1)
                     if r:
-                        output = os.read(fd, 4096)
+                        output = os.read(fd, 8192)
                         if output:
                             decoded = output.decode('utf-8', errors='replace')
                             filtered = DA_RESPONSE_FILTER.sub('', decoded)
@@ -2998,8 +2998,8 @@ def _attach_to_tmux(terminal_id, tmux_name, project_path, flags, remote_host_id,
                                 emit_buffer[0] += filtered
                                 now = time.time()
 
-                                # Emit at 60fps (16ms) - smooth TUI updates
-                                if now - last_emit_time[0] >= 0.016 and emit_buffer[0]:
+                                # Emit at ~120fps (8ms) — smoother streaming
+                                if now - last_emit_time[0] >= 0.008 and emit_buffer[0]:
                                     socketio.emit('terminal_output', {
                                         'id': terminal_id,
                                         'data': emit_buffer[0]
@@ -3368,7 +3368,7 @@ def handle_claude_login(data):
                 ready, _, _ = select.select([master_fd], [], [], 1.0)
                 if ready:
                     try:
-                        chunk = os.read(master_fd, 4096)
+                        chunk = os.read(master_fd, 8192)
                     except OSError:
                         break
                     if not chunk:
@@ -3384,7 +3384,7 @@ def handle_claude_login(data):
                             ready2, _, _ = select.select([master_fd], [], [], 0.1)
                             if not ready2:
                                 break
-                            chunk = os.read(master_fd, 4096)
+                            chunk = os.read(master_fd, 8192)
                             if not chunk:
                                 break
                             socketio.emit('claude_login_output',
